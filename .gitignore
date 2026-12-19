@@ -1,0 +1,9 @@
+/glasses
+/build/
+/output-*
+__pycache__/
+*~
+*.swp
+
+# Internal notes
+handoff.md
