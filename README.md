@@ -176,8 +176,10 @@ are met on real hardware, not only in the headless test suite.
 | # | Milestone | Status |
 |---|-----------|--------|
 | 1 | Hardware and application validation | In progress |
-| 2 | Status information in the bar | Planned |
+| 2 | Status information and scripting | Planned |
 | 3 | More window management features | Planned |
+| 4 | More layouts | Planned |
+| 5 | Guix package and service | Planned |
 
 ### 1. Hardware and application validation
 
@@ -189,23 +191,45 @@ are met on real hardware, not only in the headless test suite.
 
 **Exit criteria:** each case is tested and its limitations documented.
 
-### 2. Status information in the bar
+### 2. Status information and scripting
 
 The bar shows any text it is given, but nothing provides it by default.
 
 - [ ] Timers in Scheme, so a config can refresh the status itself
 - [ ] Example status for date, volume and battery
+- [ ] List of all windows with their tags, geometry and state
+- [ ] Event stream for external bars and scripts
 
-**Exit criteria:** a useful status line works from the config file alone.
+**Exit criteria:** a useful status line works from the config file alone, and
+an external bar can follow glasses without polling.
 
 ### 3. More window management features
 
-- [ ] Rules that place windows on a given monitor
 - [ ] Sticky windows (visible on every tag)
 - [ ] Always-on-top windows (`_NET_WM_STATE_ABOVE`)
+- [ ] Moves and resizes started by the application (`_NET_WM_MOVERESIZE`)
+- [ ] Rules for monitor, size and position
+- [ ] Key modes and several named scratchpads
+- [ ] Orderly shutdown that asks windows to close first
+- [ ] Resize handshake (`_NET_WM_SYNC_REQUEST`)
 - [ ] Window swallowing (a program replaces the terminal that started it)
 
 **Exit criteria:** each feature is documented and covered by the test suite.
+
+### 4. More layouts
+
+- [ ] Dwindle
+- [ ] Pass window ids and the focused index to layouts
+- [ ] Scrolling and tabbed layouts
+
+**Exit criteria:** each layout is documented and covered by the test suite.
+
+### 5. Guix package and service
+
+- [ ] `guix.scm` and tagged releases
+- [ ] Guix Home service that starts the session
+
+**Exit criteria:** a session can be declared in one Scheme file.
 
 ## License
 

@@ -127,6 +127,7 @@ proc pSetStatus(text: SCM): SCM {.cdecl.} = prim:
 proc pSetTagNames(names: SCM): SCM {.cdecl.} = prim:
   tagNames.setLen(0)
   for n in names: tagNames.add(toStr(n))
+  updateDesktops()                    # external bars read _NET_DESKTOP_NAMES
   barDirty = true
 
 proc pLog(msg: SCM): SCM {.cdecl.} = prim: log(toStr(msg))

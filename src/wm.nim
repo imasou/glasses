@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import std/[algorithm, strutils]
+import std/[algorithm, sequtils, strutils]
 import xcb, guile
 
 type
@@ -174,6 +174,9 @@ proc lowestTag(mask: uint32): int =
 
 proc allTags*(): uint32 = (1'u32 shl numTags) - 1
 
+proc tagName*(i: int): string =
+  if i < tagNames.len: tagNames[i] else: $(i + 1)
+
 proc updateProtocols(c: Client) =
   let protos = getProp32(c.win, atom(WmProtocols), XA_ATOM)
   c.canDelete = atom(WmDeleteWindow) in protos
@@ -251,14 +254,21 @@ proc updateClientList() =
   for c in clients: wins.add(c.win)
   setProp(root, atom(NetClientList), XA_WINDOW, wins)
 
+const AllDesktops = 0xffffffff'u32    # EWMH: the window is on every desktop
+
+proc publishDesktop(c: Client) =
+  ## _NET_WM_DESKTOP holds one number, so a window with several tags
+  ## reports the lowest one.
+  let desktop = if (c.tags and allTags()) == allTags(): AllDesktops else: uint32(lowestTag(c.tags))
+  setProp(c.win, atom(NetWmDesktop), XA_CARDINAL, [desktop])
+
 proc updateDesktops*() =
   setProp(root, atom(NetNumberOfDesktops), XA_CARDINAL, [uint32(numTags)])
   setProp(root, atom(NetCurrentDesktop), XA_CARDINAL, [uint32(lowestTag(selmon.tagset))])
   var names = ""
-  for i in 1 .. numTags: names.add($i & "\0")
+  for i in 0 ..< numTags: names.add(tagName(i) & "\0")
   setStrProp(root, atom(NetDesktopNames), atom(Utf8String), names)
-  for c in clients:
-    setProp(c.win, atom(NetWmDesktop), XA_CARDINAL, [uint32(lowestTag(c.tags))])
+  for c in clients: publishDesktop(c)
 
 # ---------------------------------------------------------------------------
 # stream transaction protocol: stream holds its output while this is 1, so
@@ -458,7 +468,11 @@ proc manageDock(w: Window) =
 proc setFullscreen*(c: Client, on: bool) =
   if on == c.fullscreen: return
   c.fullscreen = on
-  setProp(c.win, atom(NetWmState), XA_ATOM, if on: @[atom(NetWmStateFullscreen)] else: @[])
+  # Only touch our own entry: the client may have set other states.
+  var states = getProp32(c.win, atom(NetWmState), XA_ATOM)
+  states.keepItIf(it != atom(NetWmStateFullscreen))
+  if on: states.add(atom(NetWmStateFullscreen))
+  setProp(c.win, atom(NetWmState), XA_ATOM, states)
   arrange()
 
 proc manage*(w: Window) =
@@ -525,7 +539,7 @@ proc manage*(w: Window) =
   focusStack.insert(c, 0)
   updateClientList()
   setWmState(w, NormalState)
-  setProp(w, atom(NetWmDesktop), XA_CARDINAL, [uint32(lowestTag(c.tags))])
+  publishDesktop(c)
   grabButtons(c, false)
 
   arrange()
@@ -623,20 +637,18 @@ proc toggleView*(mask: uint32) =
     updateDesktops()
     runHook("tags", toScm(selmon.num), toScm(selmon.tagset))
 
-proc tagClient*(mask: uint32) =
-  if sel == nil or (mask and (allTags() or ScratchTag)) == 0: return
-  sel.tags = mask and (allTags() or ScratchTag)
-  setProp(sel.win, atom(NetWmDesktop), XA_CARDINAL, [uint32(lowestTag(sel.tags))])
+proc setTags(c: Client, mask: uint32) =
+  let m = mask and (allTags() or ScratchTag)
+  if c == nil or m == 0: return
+  c.tags = m
+  publishDesktop(c)
   focus(nil)
   arrange()
 
+proc tagClient*(mask: uint32) = setTags(sel, mask)
+
 proc toggleTag*(mask: uint32) =
-  if sel == nil: return
-  let m = sel.tags xor (mask and (allTags() or ScratchTag))
-  if m != 0:
-    sel.tags = m
-    focus(nil)
-    arrange()
+  if sel != nil: setTags(sel, sel.tags xor (mask and (allTags() or ScratchTag)))
 
 proc toggleFloating*() =
   if sel == nil or sel.fullscreen: return
@@ -691,7 +703,7 @@ proc sendToMonitor*(c: Client, m: Monitor, keepPosition = false, keepTags = fals
   if c.floating and not keepPosition:   # same relative spot on the new monitor
     c.fx = clamp(m.x + c.fx - old.x, m.x, max(m.x, m.x + m.w - c.fw))
     c.fy = clamp(m.y + c.fy - old.y, m.y, max(m.y, m.y + m.h - c.fh))
-  setProp(c.win, atom(NetWmDesktop), XA_CARDINAL, [uint32(lowestTag(c.tags))])
+  publishDesktop(c)
 
 proc focusMonitor*(dir: int) =
   if mons.len < 2: return
@@ -1004,6 +1016,9 @@ proc onClientMessage(e: ptr ClientMessageEvent) =
       let on = d[0] == 1 or (d[0] == 2 and not c.urgent)
       setUrgent(c, on)
       setBorder(c, borderColor(c, false))
+  elif e.`type` == atom(NetWmDesktop):   # a pager moves the window
+    if d[0] == AllDesktops: setTags(c, allTags())
+    elif d[0] < uint32(numTags): setTags(c, 1'u32 shl d[0])
   elif e.`type` == atom(NetActiveWindow):
     focusClient(c)
   elif e.`type` == atom(NetCloseWindow):
