@@ -179,7 +179,7 @@ proc drawBar(i: int) =
   var x = 0
   b.tagEnds.setLen(0)
   for t in 0 ..< numTags:
-    let name = if t < tagNames.len: tagNames[t] else: $(t + 1)
+    let name = tagName(t)
     let bit = 1'u32 shl t
     let w = width(name)
     let (fg, bg) = if (urgent and bit) != 0: (colSelFg, colUrgentBg)

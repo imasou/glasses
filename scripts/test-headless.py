@@ -270,6 +270,18 @@ def test_fullscreen_via_ewmh_and_unredirect(e):
     assert wait_for(lambda: e.log("stream").count("redirected (compositing)") >= 1), "stream composites again"
 
 
+def test_fullscreen_keeps_other_states(e):
+    win = e.win("a")
+    full, above = (e.d.intern_atom("_NET_WM_STATE_" + s) for s in ("FULLSCREEN", "ABOVE"))
+    win.change_property(e.d.intern_atom("_NET_WM_STATE"), Xatom.ATOM, 32, [above])
+    e.client_message(win, "_NET_WM_STATE", [1, full, 0, 1])
+    eq(sorted(e.prop(win, "_NET_WM_STATE", Xatom.ATOM)), sorted([above, full]), "fullscreen is added")
+    e.client_message(win, "_NET_WM_STATE", [0, full, 0, 1])
+    eq(e.prop(win, "_NET_WM_STATE", Xatom.ATOM), [above], "only fullscreen is removed")
+    win.delete_property(e.d.intern_atom("_NET_WM_STATE"))
+    e.d.sync()
+
+
 def test_composited_pixels(e):
     # a (red) and b (blue) are tiled: check stream draws them and the gaps.
     settle(0.3)
@@ -412,6 +424,32 @@ def test_eval_socket(e):
     eq(glasses_eval(e, "(current-tags)")[:2], (0, "1"), "query state")
     code, _, err = glasses_eval(e, "(no-such-procedure)")
     assert code == 1 and "error" in err and "no-such-procedure" in err, err
+
+
+def test_pager_moves_window(e):
+    a, b = e.win("a"), e.win("b")
+    e.focus_named("b")
+    e.client_message(a, "_NET_WM_DESKTOP", [2, 2])
+    eq(e.prop(a, "_NET_WM_DESKTOP"), [2], "moved to the third tag")
+    assert e.geom("a")[0] < 0, "hidden while tag 1 is viewed"
+    eq(e.prop(e.root, "_NET_ACTIVE_WINDOW", Xatom.WINDOW), [b.id], "focus is unchanged")
+    e.client_message(a, "_NET_WM_DESKTOP", [99, 2])
+    eq(e.prop(a, "_NET_WM_DESKTOP"), [2], "an unknown desktop is ignored")
+    e.client_message(a, "_NET_WM_DESKTOP", [0xFFFFFFFF, 2])
+    eq(e.prop(a, "_NET_WM_DESKTOP"), [0xFFFFFFFF], "on every tag")
+    assert e.geom("a")[0] >= 0, "visible on tag 1"
+    e.client_message(a, "_NET_WM_DESKTOP", [0, 2])
+    eq(e.prop(a, "_NET_WM_DESKTOP"), [0], "back on the first tag")
+
+
+def test_tag_names_are_published(e):
+    def names():
+        value = e.root.get_full_property(e.d.intern_atom("_NET_DESKTOP_NAMES"), X.AnyPropertyType).value
+        return (value if isinstance(value, bytes) else value.encode()).decode().rstrip("\0").split("\0")
+    glasses_eval(e, "(set-tag-names! '(\"web\" \"dev\"))")
+    eq(names(), ["web", "dev"] + [str(n) for n in range(3, 11)], "custom names, then numbers")
+    glasses_eval(e, "(set-tag-names! '())")
+    eq(names()[0], "1", "numbers again")
 
 
 def test_hooks(e):
