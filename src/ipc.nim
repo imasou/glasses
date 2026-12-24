@@ -60,7 +60,9 @@ proc writeAll(fd: cint, s: string) =
 
 proc serveOne*(listenFd: cint, eval: proc (expr: string): string) =
   ## Accept one client, evaluate its request, reply, close.
-  let fd = cint(accept(SocketHandle(listenFd), nil, nil))
+  # Close-on-exec: a program spawned by the request would otherwise keep the
+  # connection open, and the client would wait for it to exit.
+  let fd = cint(accept4(SocketHandle(listenFd), nil, nil, SOCK_CLOEXEC))
   if fd < 0: return
   var tv = Timeval(tv_sec: posix.Time(1), tv_usec: 0)   # a stuck client can't hang the WM
   discard setsockopt(SocketHandle(fd), SOL_SOCKET, SO_RCVTIMEO, addr tv, SockLen(sizeof(tv)))

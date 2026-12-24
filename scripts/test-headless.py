@@ -426,6 +426,12 @@ def test_eval_socket(e):
     assert code == 1 and "error" in err and "no-such-procedure" in err, err
 
 
+def test_eval_spawn_returns_at_once(e):
+    start = time.monotonic()
+    eq(glasses_eval(e, '(spawn "sleep 4")')[0], 0, "spawn succeeds")
+    assert time.monotonic() - start < 2, "waited for the spawned program"
+
+
 def test_pager_moves_window(e):
     a, b = e.win("a"), e.win("b")
     e.focus_named("b")
