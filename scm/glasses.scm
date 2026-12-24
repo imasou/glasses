@@ -41,7 +41,7 @@
         (hashv-set! %bindings id thunk)
         (glasses-log (string-append "ignoring binding with unknown key: " spec)))))
 
-;; (define-keys ("Super+Return" (spawn "kitty")) ...)
+;; (define-keys ("Super+Return" (spawn "wezterm")) ...)
 (define-syntax define-keys
   (syntax-rules ()
     ((_ (spec body ...) ...)
@@ -211,9 +211,9 @@
 
 (define scratchpad-tag (ash 1 30))
 (define %scratch-instance "scratchpad")
-(define %scratch-command "kitty --name scratchpad")
+(define %scratch-command "wezterm start --class scratchpad")
 
-(define* (define-scratchpad! #:key (instance "scratchpad") (command "kitty --name scratchpad"))
+(define* (define-scratchpad! #:key (instance "scratchpad") (command "wezterm start --class scratchpad"))
   (set! %scratch-instance instance)
   (set! %scratch-command command)
   (add-rule! #:instance instance #:tags scratchpad-tag #:floating #t #:center #t))

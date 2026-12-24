@@ -71,7 +71,7 @@ both and starts a logged test session from a text console.
 
 | Keys | Action |
 |------|--------|
-| `Super+Return` | terminal (kitty) |
+| `Super+Return` | terminal (WezTerm) |
 | `Super+p` | launcher (dmenu_run) |
 | `Super+j` / `Super+k` | focus next / previous |
 | `Super+h` / `Super+l` | shrink / grow master area |
@@ -129,7 +129,7 @@ From a shell (or a status script):
 
 ```sh
 glasses -e '(view (tag-mask 3))'
-glasses -e '(window-info (focused-window))'   # => ("kitty" "kitty" "zsh")
+glasses -e '(window-info (focused-window))'   # => ("org.wezfurlong.wezterm" "org.wezfurlong.wezterm" "zsh")
 glasses -e '(set-status! "hello")'
 ```
 
@@ -179,7 +179,7 @@ are met on real hardware, not only in the headless test suite.
 | 2 | Status information and scripting | Planned |
 | 3 | More window management features | Planned |
 | 4 | More layouts | Planned |
-| 5 | Guix package and service | Planned |
+| 5 | Guix package and service | In progress |
 
 ### 1. Hardware and application validation
 
@@ -226,7 +226,8 @@ an external bar can follow glasses without polling.
 
 ### 5. Guix package and service
 
-- [ ] `guix.scm` and tagged releases
+- [x] `guix.scm` and Guix channel
+- [ ] Tagged releases
 - [ ] Guix Home service that starts the session
 
 **Exit criteria:** a session can be declared in one Scheme file.
