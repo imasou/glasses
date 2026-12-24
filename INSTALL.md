@@ -61,9 +61,7 @@ a channel too, run this from `~/.xinitrc` (as a Guix Home file, for example):
                               "exec " glasses "/bin/glasses\n"))))
 ```
 
-The default configuration starts `wezterm` and `dmenu_run`, so install both or
-choose other programs in `config.scm`. `dmenu` is in Guix. WezTerm is not, so
-this channel has a `wezterm` package (module `(wezterm-package)`), which
-installs the official x86_64 release binaries.
+The default configuration starts `wezterm` and `dmenu_run`, so install the
+`wezterm` and `dmenu` packages or choose other programs in `config.scm`.
 
 From a checkout, `guix build -f guix.scm` builds it without the channel.
