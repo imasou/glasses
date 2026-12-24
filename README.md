@@ -71,7 +71,7 @@ both and starts a logged test session from a text console.
 
 | Keys | Action |
 |------|--------|
-| `Super+Return` | terminal (kitty) |
+| `Super+Return` | terminal (WezTerm) |
 | `Super+p` | launcher (dmenu_run) |
 | `Super+j` / `Super+k` | focus next / previous |
 | `Super+h` / `Super+l` | shrink / grow master area |
@@ -129,7 +129,7 @@ From a shell (or a status script):
 
 ```sh
 glasses -e '(view (tag-mask 3))'
-glasses -e '(window-info (focused-window))'   # => ("kitty" "kitty" "zsh")
+glasses -e '(window-info (focused-window))'   # => ("org.wezfurlong.wezterm" "org.wezfurlong.wezterm" "zsh")
 glasses -e '(set-status! "hello")'
 ```
 

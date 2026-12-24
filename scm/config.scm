@@ -3,7 +3,7 @@
 ;;; Copy to ~/.config/glasses/config.scm and edit; apply with Super+Shift+r.
 ;;; This is plain Guile Scheme: any procedure can be bound to a key.
 
-(define terminal "kitty")
+(define terminal "wezterm")
 (define launcher "dmenu_run")
 
 (set-appearance! #:border 2 #:focused "#ffffff" #:normal "#444444" #:urgent "#ff5555")
@@ -64,7 +64,7 @@
  (iota 10 1))
 
 (define-scratchpad! #:instance "scratchpad"
-                    #:command (string-append terminal " --name scratchpad"))
+                    #:command (string-append terminal " start --class scratchpad"))
 
 (add-rule! #:class "mpv" #:floating #t #:center #t)
 (add-rule! #:class "Pavucontrol" #:floating #t)

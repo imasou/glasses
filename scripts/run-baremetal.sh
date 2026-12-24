@@ -48,7 +48,7 @@ if [[ "$TTY" != /dev/tty[0-9]* ]]; then
 fi
 VT="vt${TTY#/dev/tty}"
 
-# Apps (kitty, browsers, portals) need the user's session bus.
+# Apps (terminals, browsers, portals) need the user's session bus.
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/bus" ]]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR:-/run/user/$UID}/bus"
 fi

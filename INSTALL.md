@@ -24,6 +24,8 @@ glasses finds its Scheme runtime in `$GLASSES_DATA_DIR`, next to the binary
 (`scm/`, for running from the source tree), or in `../share/glasses`
 relative to the binary (installed).
 
+The default configuration also uses WezTerm and dmenu.
+
 Then copy `scm/config.scm` to `~/.config/glasses/config.scm` and edit it.
 
 ## GNU Guix
@@ -59,7 +61,9 @@ a channel too, run this from `~/.xinitrc` (as a Guix Home file, for example):
                               "exec " glasses "/bin/glasses\n"))))
 ```
 
-The default configuration starts `kitty` and `dmenu_run`, so install the
-`kitty` and `dmenu` packages or choose other programs in `config.scm`.
+The default configuration starts `wezterm` and `dmenu_run`, so install both or
+choose other programs in `config.scm`. `dmenu` is in Guix. WezTerm is not, so
+this channel has a `wezterm` package (module `(wezterm-package)`), which
+installs the official x86_64 release binaries.
 
 From a checkout, `guix build -f guix.scm` builds it without the channel.
