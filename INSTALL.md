@@ -25,3 +25,41 @@ glasses finds its Scheme runtime in `$GLASSES_DATA_DIR`, next to the binary
 relative to the binary (installed).
 
 Then copy `scm/config.scm` to `~/.config/glasses/config.scm` and edit it.
+
+## GNU Guix
+
+This repository is a Guix channel. Add it to `~/.config/guix/channels.scm`
+(or your own channels file) and run `guix pull`:
+
+```scheme
+(cons (channel
+        (name 'glasses)
+        (url "https://github.com/imasou/glasses")
+        (branch "main"))
+      %default-channels)
+```
+
+The `glasses` package is then available like any other, for example in the
+`packages` field of a Guix System or Guix Home configuration:
+
+```scheme
+(use-modules (glasses-package))   ; provides the variable `glasses'
+```
+
+To start a session with [stream](https://github.com/imasou/stream), which is
+a channel too, run this from `~/.xinitrc` (as a Guix Home file, for example):
+
+```scheme
+(use-modules (glasses-package) (stream-package))
+
+(service home-files-service-type
+         `((".xinitrc"
+            ,(mixed-text-file "xinitrc"
+                              stream "/bin/stream &\n"
+                              "exec " glasses "/bin/glasses\n"))))
+```
+
+The default configuration starts `kitty` and `dmenu_run`, so install the
+`kitty` and `dmenu` packages or choose other programs in `config.scm`.
+
+From a checkout, `guix build -f guix.scm` builds it without the channel.
