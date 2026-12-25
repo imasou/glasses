@@ -1,1 +1,0 @@
-.guix/modules/glasses-package.scm

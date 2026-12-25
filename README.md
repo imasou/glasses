@@ -226,7 +226,7 @@ an external bar can follow glasses without polling.
 
 ### 5. Guix package and service
 
-- [x] `guix.scm` and Guix channel
+- [x] Package in a Guix channel
 - [ ] Tagged releases
 - [ ] Guix Home service that starts the session
 
