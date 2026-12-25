@@ -6,7 +6,8 @@
 ;;;
 ;;; SPDX-License-Identifier: GPL-3.0-or-later
 
-(use-modules (srfi srfi-1) (ice-9 match) (ice-9 eval-string))
+(use-modules (srfi srfi-1) (ice-9 match) (ice-9 eval-string)
+             (ice-9 binary-ports))
 
 ;;; ------------------------------------------------------------------
 ;;; Keys
@@ -283,6 +284,32 @@
 (define %config-path #f)
 (define %default-config #f)
 
+(define (%make-directories dir)
+  (unless (file-exists? dir)
+    (%make-directories (dirname dir))
+    (mkdir dir)))
+
+;; Write a copy of DEFAULT to PATH; #t on success, #f (reported) on error.
+;; The copy is a new, writable file even if DEFAULT is read-only (as in the
+;; Guix store), and nothing that is already at PATH is replaced.
+(define (%generate-config path default)
+  (catch 'system-error
+    (lambda ()
+      (let ((contents (call-with-input-file default get-bytevector-all #:binary #t)))
+        (%make-directories (dirname path))
+        (let ((port (open path (logior O_WRONLY O_CREAT O_EXCL))))
+          (catch #t
+            (lambda () (put-bytevector port contents) (close-port port))
+            (lambda (key . args)
+              (delete-file path)                  ; no half-written config
+              (apply throw key args)))))
+      (glasses-log (string-append "no config found; generated " path))
+      #t)
+    (lambda args
+      (glasses-log (string-append "cannot generate " path ": "
+                                  (strerror (system-error-errno args))))
+      #f)))
+
 (define (%glasses-reset!)
   (%clear-keys)
   (set! %defaults (vector 'tile 0.55 1))
@@ -293,21 +320,25 @@
   (set! %rules '())
   (set! %autostart '()))
 
-;; Load the user's config; if it is missing or broken, load the default
-;; one so there are always working key bindings.
+;; Load the user's config, generating it first if there is none. If it is
+;; broken, load the default one so there are always working key bindings.
+;; Return #f, with the settings unchanged, if there is no config and it
+;; cannot be generated.
 (define (%glasses-load-config path default)
   (set! %config-path path)
   (set! %default-config default)
-  (%glasses-reset!)
-  (set! %loading-config #t)                       ; layout settings = defaults
-  (unless (and (file-exists? path) (%glasses-load path))
-    (when (file-exists? path)
-      (glasses-log (string-append "error in " path "; using the default config")))
-    (%glasses-reset!)
-    (%glasses-load default))
-  (set! %loading-config #f)
-  (%regrab-keys)
-  (arrange!))
+  (and (or (file-exists? path) (%generate-config path default))
+       (begin
+         (%glasses-reset!)
+         (set! %loading-config #t)                ; layout settings = defaults
+         (unless (%glasses-load path)
+           (glasses-log (string-append "error in " path "; using the default config"))
+           (%glasses-reset!)
+           (%glasses-load default))
+         (set! %loading-config #f)
+         (%regrab-keys)
+         (arrange!)
+         #t)))
 
 ;; `glasses -e EXPR`: evaluate in this module; the printed values, or
 ;; "error: ..." (the client then exits non-zero).
@@ -324,5 +355,5 @@
           (print-exception port #f key args))))))
 
 (define (reload-config)
-  (%glasses-load-config %config-path %default-config)
-  (glasses-log "configuration reloaded"))
+  (when (%glasses-load-config %config-path %default-config)
+    (glasses-log "configuration reloaded")))

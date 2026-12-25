@@ -1,6 +1,7 @@
 ;;; glasses default configuration.
 ;;;
-;;; Copy to ~/.config/glasses/config.scm and edit; apply with Super+Shift+r.
+;;; glasses copies this file to ~/.config/glasses/config.scm on first start.
+;;; Edit that copy and apply it with Super+Shift+r.
 ;;; This is plain Guile Scheme: any procedure can be bound to a key.
 
 (define terminal "wezterm")
