@@ -23,12 +23,14 @@ proc dataDir(): string =
 
 proc userConfig(override: string): string =
   if override.len > 0: return override
-  let base = getEnv("XDG_CONFIG_HOME", getHomeDir() / ".config")
+  var base = getEnv("XDG_CONFIG_HOME")
+  if not base.isAbsolute: base = getHomeDir() / ".config"  # unset, empty or invalid
   base / "glasses" / "config.scm"
 
 proc usage() =
   stderr.writeLine """usage: glasses [-c config.scm] [-e EXPR] [-v] [-h]
   -c FILE   use FILE instead of $XDG_CONFIG_HOME/glasses/config.scm
+            (generated from the default config if it does not exist)
   -e EXPR   evaluate Scheme EXPR in the running glasses and print the result
   -v        print version"""
 
@@ -70,7 +72,11 @@ proc main() =
     log("failed to load " & (data / "glasses.scm"))
     cleanup()
     quit(1)
-  discard callScheme("%glasses-load-config", toScm(userConfig(configOverride)), toScm(data / "config.scm"))
+  let config = userConfig(configOverride)
+  if not scm_is_true(callScheme("%glasses-load-config", toScm(config), toScm(data / "config.scm"))):
+    log("cannot run without a config: " & config)
+    cleanup()
+    quit(1)
 
   grabKeys()
   grabMouse()

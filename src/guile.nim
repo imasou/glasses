@@ -90,6 +90,9 @@ iterator items*(lst: SCM): SCM =
 # ---------------------------------------------------------------------------
 
 const bootstrap = """
+;; File names are encoded for the locale; without this, non-ASCII ones break.
+(false-if-exception (setlocale LC_CTYPE ""))
+
 (define (%glasses-report key args)
   (let ((port (current-error-port)))
     (display "glasses: scheme error: " port)

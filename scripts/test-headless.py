@@ -92,9 +92,10 @@ class Env:
         self.procs.append(p)
         return p
 
-    def start_glasses(self, config=None):
+    def start_glasses(self, config=None, default_path=False):
         n = self.log("glasses").count("ready") if os.path.exists(os.path.join(self.tmp, "glasses.log")) else 0
-        p = self.spawn([GLASSES, "-c", config or self.config], log="glasses")
+        p = self.spawn([GLASSES] if default_path else [GLASSES, "-c", config or self.config],
+                       log="glasses")
         assert wait_for(lambda: self.log("glasses").count("ready") > n), "glasses did not start"
         return p
 
@@ -532,6 +533,49 @@ def test_broken_config_falls_back(e):
     # The default config binds Super+m to monocle.
     e.keys(SUPER, K["m"])
     eq(e.geom("a")[2], e.geom("b")[2], "default bindings active")
+
+
+def test_missing_config_is_generated(e):
+    e.glasses.terminate()
+    e.glasses.wait(timeout=3)
+    with open(os.path.join(ROOT, "scm", "config.scm")) as f:
+        default = f.read()
+    # Installed files can be read-only (Guix store); the copy must not be.
+    data = os.path.join(e.tmp, "data")
+    shutil.copytree(os.path.join(ROOT, "scm"), data)
+    os.chmod(os.path.join(data, "config.scm"), 0o444)
+    e.env.update(XDG_CONFIG_HOME=os.path.join(e.tmp, "xdg"), GLASSES_DATA_DIR=data)
+    path = os.path.join(e.tmp, "xdg", "glasses", "config.scm")
+    e.glasses = e.start_glasses(default_path=True)
+    with open(path) as f:
+        eq(f.read(), default, "generated config")
+    assert os.stat(path).st_mode & 0o200, "generated config is writable"
+
+    # An existing config is used as it is.
+    e.glasses.terminate()
+    e.glasses.wait(timeout=3)
+    with open(path, "a") as f:
+        f.write('(glasses-log "edited config loaded")\n')
+    e.glasses = e.start_glasses(default_path=True)
+    assert "edited config loaded" in e.log("glasses"), "existing config used"
+    with open(path) as f:
+        assert "edited config loaded" in f.read(), "existing config kept"
+
+    # Reloading generates it again if it was deleted.
+    os.remove(path)
+    e.keys(SUPER, SHIFT, K["r"])
+    assert wait_for(lambda: os.path.exists(path)), "generated on reload"
+
+
+def test_no_config_refuses_to_run(e):
+    e.glasses.terminate()
+    e.glasses.wait(timeout=3)
+    blocker = os.path.join(e.tmp, "not-a-directory")
+    open(blocker, "w").close()
+    r = subprocess.run([GLASSES, "-c", os.path.join(blocker, "config.scm")],
+                       env=e.env, capture_output=True, text=True, timeout=5)
+    eq(r.returncode, 1, "exit status")
+    assert "cannot run without a config" in r.stderr, r.stderr
 
 
 TESTS = [v for k, v in list(globals().items()) if k.startswith("test_")]

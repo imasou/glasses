@@ -26,7 +26,8 @@ relative to the binary (installed).
 
 The default configuration also uses WezTerm and dmenu.
 
-Then copy `scm/config.scm` to `~/.config/glasses/config.scm` and edit it.
+glasses writes its default config to `~/.config/glasses/config.scm` on first
+start. Edit that file to change it.
 
 ## GNU Guix
 

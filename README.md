@@ -53,7 +53,7 @@ See [INSTALL.md](INSTALL.md) for dependencies.
 
 ```sh
 make
-./glasses              # uses ~/.config/glasses/config.scm, else scm/config.scm
+./glasses              # uses ~/.config/glasses/config.scm
 ./glasses -c my.scm
 ```
 
@@ -101,7 +101,11 @@ both and starts a logged test session from a text console.
 
 ## Configuration
 
-Copy `scm/config.scm` to `~/.config/glasses/config.scm`. It is plain Guile:
+glasses always runs from a config file: `~/.config/glasses/config.scm`
+(`$XDG_CONFIG_HOME` is respected), or the file given with `-c`. If the file
+does not exist, glasses generates it from the default config; an existing file
+is never overwritten. If it cannot be generated, glasses reports why and exits.
+Edit the file and press `Super+Shift+r` to apply it. It is plain Guile:
 
 ```scheme
 (define-keys
