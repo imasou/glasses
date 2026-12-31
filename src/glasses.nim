@@ -80,7 +80,7 @@ proc main() =
 
   grabKeys()
   grabMouse()
-  scanExisting()
+  scanExisting(restarted = getEnv("GLASSES_RESTARTED").len > 0)
   arrange()
   focus(nil)
   if getEnv("GLASSES_RESTARTED").len == 0:
@@ -91,7 +91,9 @@ proc main() =
 
   let sockPath = socketPath()
   let ipcFd = listenSocket(sockPath)
-  if ipcFd < 0: log("no command socket at " & sockPath)
+  if ipcFd < 0:
+    log(if sockPath.len == 0: "no command socket: XDG_RUNTIME_DIR is not set"
+        else: "no command socket at " & sockPath)
   let evalExpr = proc (expr: string): string =
     result = toStr(callScheme("%glasses-eval-string", toScm(expr)))
     discard xcb_flush(conn)
@@ -107,8 +109,15 @@ proc main() =
     if xcb_connection_has_error(conn) != 0:
       log("lost connection to the X server")
       quit(1)
-    drawBars()
+    # Drawing asks the server questions, which can read new events into
+    # memory, where poll() does not see them: look again before sleeping.
+    if drawBars(): continue
     discard xcb_flush(conn)
+    let queued = xcb_poll_for_queued_event(conn)   # flushing can read events too
+    if queued != nil:
+      handleEvent(queued)
+      c_free(queued)
+      continue
     pfds[1].revents = 0
     if poll(addr pfds[0], Tnfds(if ipcFd >= 0: 2 else: 1), -1) > 0 and (pfds[1].revents and POLLIN) != 0:
       serveOne(ipcFd, evalExpr)             # EINTR on signals is fine
@@ -119,8 +128,11 @@ proc main() =
   cleanup()
   if restartRequested:
     putEnv("GLASSES_RESTARTED", "1")
-    let args = allocCStringArray(@[getAppFilename()] & commandLineParams())
-    discard execv(getAppFilename().cstring, args)
+    # By the name it was started with, so that an upgraded glasses is the one
+    # that runs. The running binary may have been replaced or removed.
+    let args = allocCStringArray(@[paramStr(0)] & commandLineParams())
+    discard execvp(paramStr(0).cstring, args)
+    discard execv("/proc/self/exe", args)
     log("restart failed: " & $strerror(errno))
     quit(1)
 

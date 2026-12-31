@@ -63,12 +63,8 @@ var
   bars: seq[Bar]                      # one per monitor, same order as `mons`
   gc: uint32
   font: ptr PangoFontDescription
-  fontName* = "monospace 10"
-  colBg* = 0x222222'u32
-  colFg* = 0xbbbbbb'u32
-  colSelBg* = 0x005577'u32
-  colSelFg* = 0xeeeeee'u32
-  colUrgentBg* = 0xff5555'u32
+  fontName*: string                   # set, with the colours, by set-bar!
+  colBg*, colFg*, colSelBg*, colSelFg*, colUrgentBg*: uint32
   padding = 6
 
 proc rgb(cr: ptr Cairo, c: uint32) =
@@ -215,16 +211,20 @@ proc drawBar(i: int) =
   discard xcb_copy_area(conn, b.pixmap, b.win, gc, 0, 0, 0, 0, uint16(b.w), uint16(h))
   bars[i] = b
 
-proc drawBars*() =
-  if not barDirty: return
+proc drawBars*(): bool =
+  ## Redraw if needed; true if it did.
+  if not barDirty: return false
   barDirty = false
   if bars.len != mons.len and barEnabled:
     updateBars()                      # monitors changed
   for i in 0 ..< min(bars.len, mons.len):
-    if bars[i].x != mons[i].x or bars[i].w != mons[i].w:
+    let m = mons[i]
+    let y = if barTop: m.y else: m.y + m.h - barHeight
+    if (bars[i].x, bars[i].y, bars[i].w) != (m.x, y, m.w):
       updateBars()
       break
   for i in 0 ..< min(bars.len, mons.len): drawBar(i)
+  true
 
 # ----------------------------------------------------------------- events
 

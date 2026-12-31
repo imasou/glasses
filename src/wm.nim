@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import std/[algorithm, sequtils, strutils]
+import std/[algorithm, math, sequtils, strutils]
 import xcb, guile
 
 type
@@ -23,7 +23,7 @@ type
     NetCurrentDesktop = "_NET_CURRENT_DESKTOP", NetDesktopNames = "_NET_DESKTOP_NAMES",
     NetWmDesktop = "_NET_WM_DESKTOP", NetWmStrut = "_NET_WM_STRUT",
     NetWmStrutPartial = "_NET_WM_STRUT_PARTIAL", Utf8String = "UTF8_STRING",
-    StreamTransaction = "_STREAM_WM_TRANSACTION"
+    StreamTransaction = "_STREAM_WM_TRANSACTION", GlassesTags = "_GLASSES_TAGS"
 
   SizeHints = object
     minW, minH, maxW, maxH, baseW, baseH, incW, incH: int
@@ -40,6 +40,7 @@ type
     dirty: bool                      # force the next resize() to configure
     fx, fy, fw, fh: int              # remembered floating geometry
     tags*: uint32
+    transientFor: Window
     floating*, fullscreen*, urgent*: bool
     neverFocus, canDelete, canTakeFocus, fixed: bool
     hints: SizeHints
@@ -77,14 +78,15 @@ var
   sel*: Client
   mons*: seq[Monitor]
   selmon*: Monitor                   # where new windows go and commands act
-  numTags* = 9
-  borderWidth* = 2
-  colFocused* = 0xffffff'u32
-  colNormal* = 0x444444'u32
-  colUrgent* = 0xff5555'u32
-  focusFollowsMouse* = true
-  attachAsMaster* = true             # dwm: new windows become master
-  mouseMod* = MOD_4
+  # Settings. scm/glasses.scm owns the defaults and applies them on load.
+  numTags*: int
+  borderWidth*: int
+  colFocused*: uint32
+  colNormal*: uint32
+  colUrgent*: uint32
+  focusFollowsMouse*: bool
+  attachAsMaster*: bool              # dwm: new windows become master
+  mouseMod*: uint16
   running* = true
   restartRequested* = false
 
@@ -95,7 +97,7 @@ var
   bindings: seq[Binding]
   docks: seq[Dock]
   drag: Drag
-  enterIgnoreSeq: uint16
+  enterIgnoreSeq: uint32
   lastStack: seq[Window]
   randrEvent: uint8                  # first RandR event code, 0 if absent
 
@@ -105,7 +107,7 @@ proc log*(msg: string) = stderr.writeLine("glasses: " & msg)
 var
   barDirty*: bool                    # needs a redraw
   barEnabled*: bool
-  barTop* = true
+  barTop*: bool
   barHeight*: int                    # 0 while disabled
   barWindows*: seq[Window]           # stacked above tiled windows
   barEventHook*: proc (ev: ptr GenericEvent): bool   # true if it was a bar event
@@ -114,9 +116,8 @@ var
 
 proc runHook*(name: string, args: varargs[SCM]) =
   ## Run the Scheme procedures registered with (on 'name proc).
-  var all = @[toScm(name)]
-  for a in args: all.add(a)
-  discard callScheme("%glasses-hook", all)
+  # No Nim seq here: Guile's collector cannot see SCM values in Nim's heap.
+  discard applyScheme("%glasses-hook", scm_cons(toScm(name), list(args)))
 
 # ---------------------------------------------------------------------------
 # Small X helpers
@@ -177,6 +178,7 @@ proc allTags*(): uint32 = (1'u32 shl numTags) - 1
 proc tagName*(i: int): string =
   if i < tagNames.len: tagNames[i] else: $(i + 1)
 
+proc keepInside(c: Client, m: Monitor)
 proc updateProtocols(c: Client) =
   let protos = getProp32(c.win, atom(WmProtocols), XA_ATOM)
   c.canDelete = atom(WmDeleteWindow) in protos
@@ -261,6 +263,7 @@ proc publishDesktop(c: Client) =
   ## reports the lowest one.
   let desktop = if (c.tags and allTags()) == allTags(): AllDesktops else: uint32(lowestTag(c.tags))
   setProp(c.win, atom(NetWmDesktop), XA_CARDINAL, [desktop])
+  setProp(c.win, atom(GlassesTags), XA_CARDINAL, [c.tags])   # all tags, for restart
 
 proc updateDesktops*() =
   setProp(root, atom(NetNumberOfDesktops), XA_CARDINAL, [uint32(numTags)])
@@ -282,11 +285,16 @@ proc setTransaction(open: bool) =
 # Geometry
 # ---------------------------------------------------------------------------
 
+proc clampPos(v: int): int = clamp(v, int(int16.low), int(int16.high))
+
 proc resize(c: Client, x, y, w, h, bw: int) =
   ## Configure only what changed; every ConfigureNotify costs a repaint.
+  # X positions are 16-bit, and clients may ask for sizes that are not.
+  let (x, y) = (clampPos(x), clampPos(y))
+  let (w, h, bw) = (clamp(w, 1, int(int16.high)), clamp(h, 1, int(int16.high)), max(bw, 0))
   if not c.dirty and (x, y, w, h, bw) == (c.x, c.y, c.w, c.h, c.bw): return
   c.dirty = false
-  (c.x, c.y, c.w, c.h, c.bw) = (x, y, max(w, 1), max(h, 1), max(bw, 0))
+  (c.x, c.y, c.w, c.h, c.bw) = (x, y, w, h, bw)
   configureWin(c.win, CONFIG_X or CONFIG_Y or CONFIG_WIDTH or CONFIG_HEIGHT or CONFIG_BORDER_WIDTH,
                [cast[uint32](int32(c.x)), cast[uint32](int32(c.y)), uint32(c.w), uint32(c.h), uint32(c.bw)])
 
@@ -328,25 +336,41 @@ proc monitorAt*(x, y: int): Monitor =
   selmon
 
 proc setBorder(c: Client, color: uint32) =
-  var v = color
+  var v = color or 0xff000000'u32     # opaque on windows with an alpha channel
   discard xcb_change_window_attributes(conn, c.win, CW_BORDER_PIXEL, addr v)
 
 # ---------------------------------------------------------------------------
 # Stacking & focus
 # ---------------------------------------------------------------------------
 
+proc coversParent(c: Client): bool =
+  ## A dialog of a fullscreen window (directly or through other dialogs).
+  var p = findClient(c.transientFor)
+  for _ in 1 .. 8:                    # a client can make its hints loop
+    if p == nil: return false
+    if p.fullscreen and p.isVisible: return true
+    p = findClient(p.transientFor)
+
 proc restack() =
-  ## Bottom → top: tiled, docks, floating (selected last), fullscreen.
-  var order: seq[Window]
-  for c in clients:
-    if c.isVisible and not c.floating and not c.fullscreen: order.add(c.win)
+  ## Bottom → top: tiled, docks, floating (selected last), fullscreen, and
+  ## the dialogs of fullscreen windows. Tiled windows are ordered by focus
+  ## history, so monocle shows the one focused last.
+  var order, above: seq[Window]
+  for i in countdown(focusStack.high, 0):
+    let c = focusStack[i]
+    if c.isVisible and not c.floating and not c.fullscreen and not c.coversParent: order.add(c.win)
   for d in docks: order.add(d.win)
   for b in barWindows: order.add(b)
+  var floating: seq[Client]
   for c in clients:
-    if c.isVisible and c.floating and not c.fullscreen and c != sel: order.add(c.win)
-  if sel != nil and sel.isVisible and sel.floating and not sel.fullscreen: order.add(sel.win)
+    if c.isVisible and not c.fullscreen and c != sel: floating.add(c)
+  if sel != nil and sel.isVisible and not sel.fullscreen: floating.add(sel)
+  for c in floating:
+    if c.coversParent: above.add(c.win)
+    elif c.floating: order.add(c.win)
   for c in clients:
     if c.isVisible and c.fullscreen: order.add(c.win)
+  order.add(above)
   if order == lastStack: return
   lastStack = order
   for i in 1 ..< order.len:
@@ -354,7 +378,10 @@ proc restack() =
 
 proc ignoreEnterEvents() =
   ## EnterNotify caused by our own moves must not steal focus.
-  enterIgnoreSeq = uint16(xcb_no_operation(conn).sequence and 0xffff)
+  # Events caused by our moves carry an earlier request number than this
+  # no-op; the second one gives the user's next pointer motion a later one.
+  enterIgnoreSeq = uint32(xcb_no_operation(conn).sequence)
+  discard xcb_no_operation(conn)
 
 proc grabButtons(c: Client, focused: bool) =
   discard xcb_ungrab_button(conn, XCB_GRAB_ANY, c.win, MOD_ANY)
@@ -362,7 +389,7 @@ proc grabButtons(c: Client, focused: bool) =
     discard xcb_grab_button(conn, 0, c.win, uint16(EVENT_MASK_BUTTON_PRESS), GRAB_MODE_SYNC,
                             GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE, XCB_GRAB_ANY, MOD_ANY)
 
-proc focus*(target: Client) =
+proc focus*(target: Client, raiseIt = true) =
   var c = target
   if c == nil or not c.isVisible:
     c = nil
@@ -374,7 +401,9 @@ proc focus*(target: Client) =
     grabButtons(sel, false)
   if c != nil:
     selmon = c.mon
-    setUrgent(c, false)
+    if c.urgent:
+      setUrgent(c, false)
+      updateWmHints(c, true)          # clear the hint on the window too
     let i = focusStack.find(c)
     if i > 0:
       focusStack.delete(i)
@@ -390,6 +419,7 @@ proc focus*(target: Client) =
     discard xcb_set_input_focus(conn, INPUT_FOCUS_POINTER_ROOT, root, XCB_CURRENT_TIME)
     discard xcb_delete_property(conn, root, atom(NetActiveWindow))
   sel = c
+  if raiseIt: restack()      # not on hover: it must not reorder windows
   if changed:
     barDirty = true
     runHook("focus", if c == nil: SCM_BOOL_F else: toScm(c.win))
@@ -426,7 +456,14 @@ proc arrangeMonitor(m: Monitor) =
     if c.fullscreen: resize(c, m.x, m.y, m.w, m.h, 0)
     elif c.floating: resize(c, c.fx, c.fy, c.fw, c.fh, borderWidth)
 
+proc endDrag() =
+  if drag.active:
+    drag.active = false
+    discard xcb_ungrab_pointer(conn, XCB_CURRENT_TIME)
+
 proc arrange*() =
+  # A dragged window that is no longer shown must not follow the pointer.
+  if drag.active and not drag.c.isVisible: endDrag()
   setTransaction(true)
   for c in clients:
     if not c.isVisible: hide(c)
@@ -475,7 +512,12 @@ proc setFullscreen*(c: Client, on: bool) =
   setProp(c.win, atom(NetWmState), XA_ATOM, states)
   arrange()
 
-proc manage*(w: Window) =
+proc keepInside(c: Client, m: Monitor) =
+  ## Move a floating position onto monitor `m`.
+  c.fx = clamp(c.fx, m.x, max(m.x, m.x + m.w - c.fw))
+  c.fy = clamp(c.fy, m.y, max(m.y, m.y + m.h - c.fh))
+
+proc manage*(w: Window, restarted = false) =
   if findClient(w) != nil or dockIndex(w) >= 0 or w == checkWin: return
 
   var gx, gy, gw, gh, gb = 0
@@ -499,6 +541,7 @@ proc manage*(w: Window) =
 
   let trans = getProp32(w, XA_WM_TRANSIENT_FOR, XA_WINDOW, 1)
   let parent = if trans.len > 0: findClient(trans[0]) else: nil
+  if trans.len > 0: c.transientFor = trans[0]
   c.mon = if parent != nil: parent.mon else: selmon
   c.tags = if parent != nil: parent.tags else: c.mon.tagset and not ScratchTag
   if c.tags == 0: c.tags = c.mon.tagset
@@ -510,13 +553,16 @@ proc manage*(w: Window) =
   var center = false
   let rule = callScheme("%glasses-match-rules", toScm(c.class), toScm(c.instance), toScm(title(w)))
   if scm_is_pair(rule):
-    var vals: seq[SCM]
-    for v in rule: vals.add(v)
-    if vals.len >= 3:
-      if scm_is_true(vals[0]): c.floating = true
-      let t = uint32(toInt(vals[1]))
-      if t != 0: c.tags = t
-      center = scm_is_true(vals[2])
+    # (floating tags center)
+    if scm_is_true(scm_car(rule)): c.floating = true
+    let t = uint32(toInt(scm_car(scm_cdr(rule))))
+    if t != 0: c.tags = t
+    center = scm_is_true(scm_car(scm_cdr(scm_cdr(rule))))
+
+  if restarted:                       # keep the tags it had before the restart
+    let saved = getProp32(w, atom(GlassesTags), XA_CARDINAL, 1)
+    if saved.len > 0 and (saved[0] and (allTags() or ScratchTag)) != 0:
+      c.tags = saved[0] and (allTags() or ScratchTag)
 
   if c.floating:
     let m = c.mon
@@ -525,8 +571,7 @@ proc manage*(w: Window) =
                              else: (m.x, m.y, m.w, m.h)
       c.fx = px + (pw - c.fw) div 2
       c.fy = py + (ph - c.fh) div 2
-    c.fx = clamp(c.fx, m.x, max(m.x, m.x + m.w - c.fw))
-    c.fy = clamp(c.fy, m.y, max(m.y, m.y + m.h - c.fh))
+    keepInside(c, m)
 
   c.fullscreen = atom(NetWmStateFullscreen) in getProp32(w, atom(NetWmState), XA_ATOM)
 
@@ -552,7 +597,7 @@ proc unmanage*(c: Client, destroyed: bool) =
   clients.delete(clients.find(c))
   let i = focusStack.find(c)
   if i >= 0: focusStack.delete(i)
-  if drag.c == c: drag.active = false
+  if drag.c == c: endDrag()
   if not destroyed:
     discard xcb_ungrab_button(conn, XCB_GRAB_ANY, c.win, MOD_ANY)
     setWmState(c.win, WithdrawnState)
@@ -563,7 +608,7 @@ proc unmanage*(c: Client, destroyed: bool) =
   arrange()
   runHook("unmanage", toScm(c.win))
 
-proc scanExisting*() =
+proc scanExisting*(restarted: bool) =
   var wins: seq[Window]
   withReply(xcb_query_tree_reply(conn, xcb_query_tree(conn, root), nil)):
     let kids = xcb_query_tree_children(it)
@@ -578,7 +623,7 @@ proc scanExisting*() =
     if manageIt:
       if getProp32(w, XA_WM_TRANSIENT_FOR, XA_WINDOW, 1).len > 0: transient.add(w)
       else: normal.add(w)
-  for w in normal & transient: manage(w)
+  for w in normal & transient: manage(w, restarted)
 
 # ---------------------------------------------------------------------------
 # Commands (called from Scheme)
@@ -592,7 +637,7 @@ proc focusStackDir*(dir: int) =
   let vis = visibleClients()
   if sel == nil or vis.len < 2: return
   let i = vis.find(sel)
-  focus(vis[(i + dir + vis.len) mod vis.len])
+  focus(vis[floorMod(i + dir, vis.len)])
   restack()
 
 proc zoom*() =
@@ -645,6 +690,19 @@ proc setTags(c: Client, mask: uint32) =
   focus(nil)
   arrange()
 
+proc fitTags*() =
+  ## Move windows and views off tags that no longer exist.
+  let valid = allTags() or ScratchTag
+  let last = 1'u32 shl (numTags - 1)
+  proc fit(t: uint32): uint32 =
+    if (t and valid) != 0: t and valid else: last
+  for m in mons:
+    (m.tagset, m.prevTagset) = (fit(m.tagset), fit(m.prevTagset))
+  for c in clients: c.tags = fit(c.tags)
+  updateDesktops()
+  focus(nil)
+  arrange()
+
 proc tagClient*(mask: uint32) = setTags(sel, mask)
 
 proc toggleTag*(mask: uint32) =
@@ -690,7 +748,7 @@ proc windowInfo*(w: Window): (string, string, string) =
   let c = findClient(w)
   if c != nil: (c.class, c.instance, title(w)) else: ("", "", "")
 
-proc relativeMonitor(dir: int): Monitor = mons[(selmon.num + dir + mons.len * 8) mod mons.len]
+proc relativeMonitor(dir: int): Monitor = mons[floorMod(selmon.num + dir, mons.len)]
 
 proc sendToMonitor*(c: Client, m: Monitor, keepPosition = false, keepTags = false) =
   ## Move a client to another monitor; it takes that monitor's current tags.
@@ -701,8 +759,8 @@ proc sendToMonitor*(c: Client, m: Monitor, keepPosition = false, keepTags = fals
     c.tags = m.tagset and not ScratchTag
     if c.tags == 0: c.tags = m.tagset
   if c.floating and not keepPosition:   # same relative spot on the new monitor
-    c.fx = clamp(m.x + c.fx - old.x, m.x, max(m.x, m.x + m.w - c.fw))
-    c.fy = clamp(m.y + c.fy - old.y, m.y, max(m.y, m.y + m.h - c.fh))
+    (c.fx, c.fy) = (m.x + c.fx - old.x, m.y + c.fy - old.y)
+    keepInside(c, m)
   publishDesktop(c)
 
 proc focusMonitor*(dir: int) =
@@ -764,8 +822,14 @@ proc grabKeys*() =
     if codes == nil: continue
     var i = 0
     while codes[i] != 0:
+      # A symbol that needs Shift to be typed is also grabbed with Shift.
+      let shifted = xcb_key_symbols_get_keysym(keySyms, codes[i], 0) != b.sym and
+                    xcb_key_symbols_get_keysym(keySyms, codes[i], 1) == b.sym
       for extra in lockVariants():
         discard xcb_grab_key(conn, 1, root, b.mods or extra, codes[i], GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
+        if shifted:
+          discard xcb_grab_key(conn, 1, root, b.mods or extra or MOD_SHIFT, codes[i],
+                               GRAB_MODE_ASYNC, GRAB_MODE_ASYNC)
       inc i
     c_free(codes)
 
@@ -834,6 +898,11 @@ proc updateMonitors*(): bool {.discardable.} =
       if c.mon in gone: c.mon = mons[0]
     if selmon in gone: selmon = nil
   if selmon == nil: selmon = mons[0]
+  # A floating window whose middle is no longer on its monitor moves back.
+  for c in clients:
+    if c.floating and not (c.fx + c.fw div 2 >= c.mon.x and c.fx + c.fw div 2 < c.mon.x + c.mon.w and
+                           c.fy + c.fh div 2 >= c.mon.y and c.fy + c.fh div 2 < c.mon.y + c.mon.h):
+      keepInside(c, c.mon)
   lastStack = @[]
 
 proc initRandr() =
@@ -1027,12 +1096,12 @@ proc onClientMessage(e: ptr ClientMessageEvent) =
     killClient()
     sel = prev
 
-proc onEnterNotify(e: ptr EnterNotifyEvent) =
+proc onEnterNotify(e: ptr EnterNotifyEvent, sequence: uint32) =
   if not focusFollowsMouse or drag.active: return
   if e.mode != NOTIFY_MODE_NORMAL or e.detail == NOTIFY_DETAIL_INFERIOR: return
-  if cast[int16](e.sequence - enterIgnoreSeq) <= 0: return   # caused by our own arrange
+  if cast[int32](sequence - enterIgnoreSeq) <= 0: return   # caused by our own arrange
   let c = findClient(e.event)
-  if c != nil and c != sel: focus(c)
+  if c != nil and c != sel: focus(c, raiseIt = false)
 
 proc onFocusIn(e: ptr FocusInEvent) =
   # Some clients grab focus on their own; give it back to the selection.
@@ -1044,6 +1113,15 @@ proc onKeyPress(e: ptr KeyPressEvent) =
   let mods = cleanMask(e.state)
   for b in bindings:
     if b.sym == sym and b.mods == mods:
+      discard callScheme("%glasses-run-binding", toScm(b.id))
+      return
+  # Otherwise match the shifted symbol ("Super+question"): Shift was needed
+  # to type it, so the binding may name it or not.
+  if (mods and MOD_SHIFT) == 0: return
+  let shifted = xcb_key_symbols_get_keysym(keySyms, e.detail, 1)
+  if shifted == sym or shifted == XCB_NO_SYMBOL: return
+  for b in bindings:
+    if b.sym == shifted and (b.mods or MOD_SHIFT) == mods:
       discard callScheme("%glasses-run-binding", toScm(b.id))
       return
 
@@ -1139,7 +1217,7 @@ proc handleEvent*(ev: ptr GenericEvent) =
   of DESTROY_NOTIFY: onDestroyNotify(cast[ptr DestroyNotifyEvent](ev))
   of PROPERTY_NOTIFY: onPropertyNotify(cast[ptr PropertyNotifyEvent](ev))
   of CLIENT_MESSAGE: onClientMessage(cast[ptr ClientMessageEvent](ev))
-  of ENTER_NOTIFY: onEnterNotify(cast[ptr EnterNotifyEvent](ev))
+  of ENTER_NOTIFY: onEnterNotify(cast[ptr EnterNotifyEvent](ev), ev.full_sequence)
   of FOCUS_IN: onFocusIn(cast[ptr FocusInEvent](ev))
   of KEY_PRESS: onKeyPress(cast[ptr KeyPressEvent](ev))
   of BUTTON_PRESS: onButtonPress(cast[ptr ButtonPressEvent](ev))

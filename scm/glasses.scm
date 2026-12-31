@@ -78,10 +78,10 @@
 ;;; outer geometry (borders included). Area already excludes outer gaps.
 ;;; ------------------------------------------------------------------
 
-(define mfact 0.55)
-(define nmaster 1)
-(define gap-inner 8)
-(define gap-outer 8)
+(define mfact #f)                 ; set for each monitor+tag before a layout runs
+(define nmaster #f)
+(define gap-inner #f)
+(define gap-outer #f)
 
 (define (split-column count x y w h gap)
   "COUNT rectangles stacked vertically in X Y W H, GAP pixels apart."
@@ -117,9 +117,9 @@
   "Every client fills the area; the focused one is on top."
   (map (lambda (_) (list x y w h)) (iota n)))
 
-(define %layouts `((tile . ,tile) (monocle . ,monocle) (bstack . ,bstack)))
-(define %layout-symbols '((tile . "[]=") (monocle . "[M]") (bstack . "TTT")))
-(define current-layout 'tile)
+(define %layouts '())             ; filled by %glasses-reset!
+(define %layout-symbols '())
+(define current-layout #f)
 
 (define* (define-layout! name proc #:optional (symbol #f))
   "Add layout NAME; SYMBOL is shown in the bar (default: the name)."
@@ -132,10 +132,10 @@
 
 ;; Layout, mfact and nmaster are remembered per monitor and tag (dwm's
 ;; "pertag"). While the config loads they set the defaults instead.
-(define per-tag-layouts #t)
+(define per-tag-layouts #f)
 (define (set-per-tag-layouts! on) (set! per-tag-layouts on) (arrange!))
 
-(define %defaults (vector 'tile 0.55 1))         ; layout mfact nmaster
+(define %defaults #f)                            ; #(layout mfact nmaster)
 (define %tag-state (make-hash-table))
 (define %loading-config #f)
 
@@ -211,10 +211,11 @@
 ;;; ------------------------------------------------------------------
 
 (define scratchpad-tag (ash 1 30))
-(define %scratch-instance "scratchpad")
-(define %scratch-command "wezterm start --class scratchpad")
+(define %default-scratch-command "wezterm start --class scratchpad")
+(define %scratch-instance #f)
+(define %scratch-command #f)
 
-(define* (define-scratchpad! #:key (instance "scratchpad") (command "wezterm start --class scratchpad"))
+(define* (define-scratchpad! #:key (instance "scratchpad") (command %default-scratch-command))
   (set! %scratch-instance instance)
   (set! %scratch-command command)
   (add-rule! #:instance instance #:tags scratchpad-tag #:floating #t #:center #t))
@@ -277,6 +278,11 @@
   (set! %autostart (append %autostart (list cmd))))
 (define (%glasses-run-autostart) (for-each spawn %autostart))
 
+(define (set-tag-count! n)
+  "Use N tags.  Windows on a tag that no longer exists move to the last one."
+  (%set-tag-count! n)
+  (unless %loading-config (%fit-tags)))   ; while loading, when it is done
+
 ;;; ------------------------------------------------------------------
 ;;; Config loading
 ;;; ------------------------------------------------------------------
@@ -310,15 +316,30 @@
                                   (strerror (system-error-errno args))))
       #f)))
 
+;; Every default is set here, so that a reload forgets removed settings.
 (define (%glasses-reset!)
   (%clear-keys)
+  (set! gap-inner 8)
+  (set! gap-outer 8)
+  (set! per-tag-layouts #t)
+  (set! %layouts `((tile . ,tile) (monocle . ,monocle) (bstack . ,bstack)))
+  (set! %layout-symbols (list (cons 'tile "[]=") (cons 'monocle "[M]") (cons 'bstack "TTT")))
   (set! %defaults (vector 'tile 0.55 1))
+  (set! %scratch-instance "scratchpad")
+  (set! %scratch-command %default-scratch-command)
   (set! %hooks (make-hash-table))
   (set! %tag-state (make-hash-table))
   (set! %bindings (make-hash-table))
   (set! %next-binding 0)
   (set! %rules '())
-  (set! %autostart '()))
+  (set! %autostart '())
+  (%set-tag-count! 9)
+  (set-tag-names! '())
+  (set-appearance!)
+  (set-bar! #:enabled #f)
+  (set-focus-follows-mouse! #t)
+  (set-attach-as-master! #t)
+  (set-mouse-modifier! "Super"))
 
 ;; Load the user's config, generating it first if there is none. If it is
 ;; broken, load the default one so there are always working key bindings.
@@ -329,15 +350,16 @@
   (set! %default-config default)
   (and (or (file-exists? path) (%generate-config path default))
        (begin
-         (%glasses-reset!)
          (set! %loading-config #t)                ; layout settings = defaults
+         (%glasses-reset!)
          (unless (%glasses-load path)
            (glasses-log (string-append "error in " path "; using the default config"))
            (%glasses-reset!)
            (%glasses-load default))
          (set! %loading-config #f)
+         (set! %tag-state (make-hash-table))      ; drop any made while loading
          (%regrab-keys)
-         (arrange!)
+         (%fit-tags)
          #t)))
 
 ;; `glasses -e EXPR`: evaluate in this module; the printed values, or

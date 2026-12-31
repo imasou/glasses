@@ -4,6 +4,7 @@
 2. Make your changes
 3. `make`, then `make check` (headless test under Xvfb; needs Xvfb, xterm,
    python-xlib, and [stream](../../../stream) cloned next to this repository)
+   Set `TEST_DISPLAY` (default `:87`) to run two suites side by side.
 4. Open a pull request with a focused change and a clear description
 
 ## Where things go

@@ -96,7 +96,7 @@ both and starts a logged test session from a text console.
 | `Alt+s` | scratchpad |
 | `Super+drag` | move (left button) / resize (right button) |
 | `Super+Shift+r` | reload config |
-| `Super+Control+r` | restart glasses (windows are kept) |
+| `Super+Control+r` | restart glasses (windows and their tags are kept) |
 | `Super+Escape` | quit |
 
 ## Configuration
@@ -130,6 +130,13 @@ Edit the file and press `Super+Shift+r` to apply it. It is plain Guile:
 ```
 
 From a shell (or a status script):
+
+Reloading starts again from the built-in defaults, so a setting removed from
+the file is forgotten. A binding may name a shifted symbol directly
+(`Super+question`).
+
+`glasses -e` talks to the running glasses over a socket in
+`$XDG_RUNTIME_DIR`, which login managers set; without it there is no socket.
 
 ```sh
 glasses -e '(view (tag-mask 3))'

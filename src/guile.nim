@@ -28,6 +28,7 @@ proc scm_to_int32*(v: SCM): int32
 proc scm_to_uint32*(v: SCM): uint32
 proc scm_to_double*(v: SCM): cdouble
 proc scm_from_utf8_string*(s: cstring): SCM
+proc scm_from_stringn(s: cstring, len: csize_t, encoding: cstring, handler: cint): SCM
 proc scm_from_utf8_symbol*(s: cstring): SCM
 proc scm_to_utf8_string*(s: SCM): cstring       # malloc'd
 proc scm_cons*(a, b: SCM): SCM
@@ -47,6 +48,8 @@ let
   SCM_UNSPECIFIED* {.importc: "SCM_UNSPECIFIED", header: gh, nodecl.}: SCM
   SCM_BOOL_F* {.importc: "SCM_BOOL_F", header: gh, nodecl.}: SCM
 
+var SCM_FAILED_CONVERSION_QUESTION_MARK {.importc, header: gh, nodecl.}: cint
+
 proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 
 # ---------------------------------------------------------------------------
@@ -56,7 +59,11 @@ proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 proc toScm*(v: int): SCM = scm_from_int32(int32(v))
 proc toScm*(v: uint32): SCM = scm_from_uint32(v)
 proc toScm*(v: bool): SCM = scm_from_bool(v)
-proc toScm*(s: string): SCM = scm_from_utf8_string(s.cstring)
+
+# Window titles and classes come from other programs and need not be valid
+# UTF-8: bad bytes become "?" instead of raising a Guile error.
+proc toScm*(s: string): SCM =
+  scm_from_stringn(s.cstring, csize_t(s.len), "UTF-8", SCM_FAILED_CONVERSION_QUESTION_MARK)
 
 # Range-checked: a Guile conversion error must never unwind through Nim frames.
 proc toInt*(v: SCM, default = 0): int =
@@ -119,9 +126,12 @@ proc initGuile*() =
 proc lookup*(name: string): SCM =
   scm_variable_ref(scm_c_lookup(name.cstring))
 
+proc applyScheme*(name: string, args: SCM): SCM =
+  ## Apply the top-level Scheme procedure `name` to a list, safely (errors → #f).
+  scm_call_2(lookup("%glasses-apply"), lookup(name), args)
+
 proc callScheme*(name: string, args: varargs[SCM]): SCM =
-  ## Call the top-level Scheme procedure `name` safely (errors → #f).
-  scm_call_2(lookup("%glasses-apply"), lookup(name), list(args))
+  applyScheme(name, list(args))
 
 template defineGsubr*(name: string, req, opt: int, fn: typed) =
   discard scm_c_define_gsubr(name.cstring, cint(req), cint(opt), 0, cast[pointer](fn))
