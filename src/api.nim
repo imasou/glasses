@@ -16,7 +16,12 @@ proc spawnShell*(cmd: string) =
   var actions: Tposix_spawn_file_actions
   discard posix_spawn_file_actions_init(actions)
   discard posix_spawnattr_init(attr)
-  discard posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSID)
+  # Nim ignores SIGPIPE and glasses ignores SIGCHLD; programs must not.
+  var defaults: Sigset
+  discard sigemptyset(defaults)
+  for s in [SIGPIPE, SIGCHLD]: discard sigaddset(defaults, s)
+  discard posix_spawnattr_setsigdefault(attr, defaults)
+  discard posix_spawnattr_setflags(attr, POSIX_SPAWN_SETSID or POSIX_SPAWN_SETSIGDEF)
   var argv = allocCStringArray(["sh", "-c", cmd])
   var pid: Pid
   if posix_spawn(pid, "/bin/sh", actions, attr, argv, environ) != 0:
@@ -63,8 +68,10 @@ proc pTagCount(): SCM {.cdecl.} = toScm(numTags)
 proc pScreenSize(): SCM {.cdecl.} = scm_cons(toScm(sw), toScm(sh))
 
 proc pSetTagCount(n: SCM): SCM {.cdecl.} = prim:
-  numTags = clamp(toInt(n, 9), 1, 29)
+  numTags = clamp(toInt(n, numTags), 1, 29)
   updateDesktops()
+
+proc pFitTags(): SCM {.cdecl.} = prim: fitTags()
 
 proc pSetAppearance(bw, focused, normal, urgent: SCM): SCM {.cdecl.} = prim:
   borderWidth = max(0, toInt(bw, borderWidth))
@@ -77,7 +84,7 @@ proc pSetFocusFollowsMouse(on: SCM): SCM {.cdecl.} = prim: focusFollowsMouse = s
 proc pSetAttachAsMaster(on: SCM): SCM {.cdecl.} = prim: attachAsMaster = scm_is_true(on)
 
 proc pSetMouseModifier(mods: SCM): SCM {.cdecl.} = prim:
-  mouseMod = uint16(toInt(mods, int(MOD_4)))
+  mouseMod = uint16(toInt(mods, int(mouseMod)))
   grabMouse()
 
 proc pGrabKey(mods, key, id: SCM): SCM {.cdecl.} =
@@ -156,7 +163,8 @@ proc registerPrimitives*() =
   defineGsubr("focus-monitor", 1, 0, pFocusMonitor)
   defineGsubr("tag-monitor", 1, 0, pTagMonitor)
   defineGsubr("%client-to-current-monitor", 1, 0, pClientToSelmon)
-  defineGsubr("set-tag-count!", 1, 0, pSetTagCount)
+  defineGsubr("%set-tag-count!", 1, 0, pSetTagCount)
+  defineGsubr("%fit-tags", 0, 0, pFitTags)
   defineGsubr("%set-appearance!", 4, 0, pSetAppearance)
   defineGsubr("focus-urgent", 0, 0, pFocusUrgent)
   defineGsubr("focused-window", 0, 0, pFocusedWindow)

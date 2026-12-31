@@ -10,11 +10,12 @@ DATADIR  ?= $(PREFIX)/share/glasses
 STREAM_DIR ?= ../stream
 
 PKGS     = guile-3.0 xcb xcb-util xcb-keysyms xcb-cursor xcb-randr xkbcommon cairo-xcb pangocairo
-CFLAGS  := $(shell pkg-config --cflags $(PKGS))
-LIBS    := $(shell pkg-config --libs $(PKGS))
+PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
+PKG_LIBS   := $(shell pkg-config --libs $(PKGS))
 NIMFLAGS ?= -d:release --opt:speed
-NIMFLAGS += --mm:orc --threads:off --hints:off --nimcache:build \
-            --passC:"$(CFLAGS)" --passL:"$(LIBS)"
+# `override`: `make NIMFLAGS=...` must add to these, not replace them.
+override NIMFLAGS += --mm:orc --threads:off --hints:off --nimcache:build \
+            --passC:"$(PKG_CFLAGS)" --passL:"$(PKG_LIBS)"
 
 SRCS = $(wildcard src/*.nim)
 

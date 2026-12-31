@@ -27,6 +27,7 @@ type
   GenericEvent* {.importc: "xcb_generic_event_t", header: xh.} = object
     response_type*: uint8
     sequence*: uint16
+    full_sequence*: uint32
 
   GenericError* {.importc: "xcb_generic_error_t", header: xh.} = object
     response_type*, error_code*: uint8
@@ -59,7 +60,6 @@ type
     count*: uint16
 
   EnterNotifyEvent* {.importc: "xcb_enter_notify_event_t", header: xh.} = object
-    sequence*: uint16
     detail*: uint8
     event*: Window
     mode*: uint8
@@ -242,6 +242,7 @@ proc xcb_get_file_descriptor*(c: ptr Connection): cint
 proc xcb_flush*(c: ptr Connection): cint
 proc xcb_generate_id*(c: ptr Connection): uint32
 proc xcb_poll_for_event*(c: ptr Connection): ptr GenericEvent
+proc xcb_poll_for_queued_event*(c: ptr Connection): ptr GenericEvent
 proc xcb_request_check*(c: ptr Connection, cookie: VoidCookie): ptr GenericError
 proc xcb_no_operation*(c: ptr Connection): VoidCookie
 

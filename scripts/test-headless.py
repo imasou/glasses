@@ -13,20 +13,21 @@ this one (or its path in STREAM_DIR).
 import argparse
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 
-from Xlib import X, Xatom, display
-from Xlib.ext import xtest
+from Xlib import X, Xatom, Xutil, display
+from Xlib.ext import shape, xtest
 from Xlib.protocol import event
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 GLASSES = os.path.join(ROOT, "glasses")
 STREAM = os.path.join(os.environ.get("STREAM_DIR") or os.path.join(ROOT, "..", "stream"), "stream")
-DISPLAY = ":87"
+DISPLAY = os.environ.get("TEST_DISPLAY", ":87")     # set it to run suites side by side
 W, H = 1280, 720
 GAP, BW = 8, 2
 
@@ -75,7 +76,9 @@ class Env:
     def __init__(self, tmp):
         self.tmp = tmp
         self.procs = []
-        self.env = dict(os.environ, DISPLAY=DISPLAY, XAUTHORITY="/dev/null")
+        self.windows = []                       # created by tests through self.d
+        self.env = dict(os.environ, DISPLAY=DISPLAY, XAUTHORITY="/dev/null",
+                        XDG_RUNTIME_DIR=tmp)     # for the command socket
         self.config = os.path.join(tmp, "config.scm")
         with open(self.config, "w") as f:
             f.write(TEST_CONFIG)
@@ -92,9 +95,10 @@ class Env:
         self.procs.append(p)
         return p
 
-    def start_glasses(self, config=None, default_path=False):
+    def start_glasses(self, config=None, default_path=False, binary=None):
         n = self.log("glasses").count("ready") if os.path.exists(os.path.join(self.tmp, "glasses.log")) else 0
-        p = self.spawn([GLASSES] if default_path else [GLASSES, "-c", config or self.config],
+        exe = binary or GLASSES
+        p = self.spawn([exe] if default_path else [exe, "-c", config or self.config],
                        log="glasses")
         assert wait_for(lambda: self.log("glasses").count("ready") > n), "glasses did not start"
         return p
@@ -576,6 +580,275 @@ def test_no_config_refuses_to_run(e):
                        env=e.env, capture_output=True, text=True, timeout=5)
     eq(r.returncode, 1, "exit status")
     assert "cannot run without a config" in r.stderr, r.stderr
+
+
+# --- Each test below starts from a new WM with no windows ----------------
+
+def fresh(e, argv=None, data=None):
+    e.glasses.terminate()
+    e.glasses.wait(timeout=3)
+    for p in e.procs[2:]:                       # everything but Xvfb and stream
+        if p.poll() is None:
+            p.terminate()
+            p.wait(timeout=3)
+    for w in e.windows:
+        w.destroy()
+    e.windows.clear()
+    e.d.sync()
+    with open(e.config, "w") as f:
+        f.write(TEST_CONFIG)
+    if data:
+        e.env["GLASSES_DATA_DIR"] = data
+    e.glasses = e.start_glasses(binary=argv)
+
+
+def window(e, name, x=100, y=100, w=200, h=100, dialog=False, title=None, bg=0x00ff00, setup=None):
+    v = e.root.create_window(x, y, w, h, 0, e.d.screen().root_depth, background_pixel=bg)
+    v.set_wm_class(name, name)
+    if title is not None:
+        v.change_property(Xatom.WM_NAME, Xatom.STRING, 8, title)
+    if dialog:
+        v.change_property(e.d.intern_atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32,
+                          [e.d.intern_atom("_NET_WM_WINDOW_TYPE_DIALOG")])
+    if setup:
+        setup(v)
+    v.map()
+    e.windows.append(v)
+    e.d.sync()
+    settle(0.4)
+    return v
+
+
+def active(e):
+    return (e.prop(e.root, "_NET_ACTIVE_WINDOW", Xatom.WINDOW) or [None])[0]
+
+
+def alive(e):
+    assert e.glasses.poll() is None, "glasses died: " + e.log("glasses")[-400:]
+
+
+def point_at(e, name):
+    x, y, w, h, _ = e.geom(name)
+    xtest.fake_input(e.d, X.MotionNotify, x=x + w // 2, y=y + h // 2)
+    e.d.sync()
+    settle(0.2)
+
+
+def test_title_need_not_be_utf8(e):
+    fresh(e)
+    v = window(e, "latin1", title=b"caf\xe9")
+    alive(e)
+    code, out, err = glasses_eval(e, "(window-info (focused-window))")
+    assert code == 0 and '"caf' in out, out + err
+
+
+def test_oversized_window_is_hidden_safely(e):
+    fresh(e)
+    v = window(e, "big", dialog=True,
+               setup=lambda v: v.set_wm_normal_hints(flags=Xutil.PMinSize, min_width=20000, min_height=100))
+    v.configure(width=300)
+    e.keys(SUPER, K["2"])
+    v.configure(width=310)
+    e.d.sync()
+    settle()
+    alive(e)
+
+
+def test_focus_stack_any_step(e):
+    fresh(e)
+    e.xterm("a")
+    e.xterm("b")
+    glasses_eval(e, "(focus-stack -5)")
+    glasses_eval(e, "(focus-monitor -100)")
+    alive(e)
+
+
+def test_monocle_shows_the_focused_window(e):
+    fresh(e)
+    a, b = e.xterm("a", bg="red"), e.xterm("b", bg="blue")
+    e.keys(SUPER, K["m"])
+    for _ in range(2):
+        e.keys(SUPER, K["j"])
+        eq(e.pixel(W // 2, H - 60), "ff0000" if active(e) == a.id else "0000ff", "focused window on top")
+
+
+def test_dialog_of_a_fullscreen_window_is_on_top(e):
+    fresh(e)
+    a = e.xterm("a")
+    e.client_message(a, "_NET_WM_STATE", [1, e.d.intern_atom("_NET_WM_STATE_FULLSCREEN"), 0, 1])
+    v = window(e, "dlg", x=300, y=300, setup=lambda v: v.set_wm_transient_for(a))
+    g = v.get_geometry()
+    eq(e.pixel(g.x + 100, g.y + 50), "00ff00", "dialog visible")
+
+
+def test_closing_a_dragged_window_releases_the_pointer(e):
+    fresh(e)
+    e.xterm("a")
+    point_at(e, "a")
+    xtest.fake_input(e.d, X.KeyPress, SUPER)
+    xtest.fake_input(e.d, X.ButtonPress, 1)
+    e.d.sync()
+    settle()
+    e.procs[-1].terminate()
+    settle(0.6)
+    xtest.fake_input(e.d, X.ButtonRelease, 1)
+    xtest.fake_input(e.d, X.KeyRelease, SUPER)
+    e.d.sync()
+    settle()
+    status = e.root.grab_pointer(0, X.ButtonPressMask, X.GrabModeAsync, X.GrabModeAsync, 0, 0, X.CurrentTime)
+    e.d.ungrab_pointer(X.CurrentTime)
+    e.d.sync()
+    eq(status, X.GrabSuccess, "pointer is free")
+
+
+def test_focus_follows_mouse_after_many_requests(e):
+    fresh(e)
+    glasses_eval(e, "(set-focus-follows-mouse! #t)")
+    a, b = e.xterm("a"), e.xterm("b")
+    point_at(e, "a")
+    eq(active(e), a.id, "pointer focuses")
+    glasses_eval(e, "(let ((w (focused-window))) (do ((i 0 (+ i 1))) ((= i 40000)) (window-info w)))")
+    point_at(e, "b")
+    eq(active(e), b.id, "still focuses after 40000 requests")
+
+
+def test_events_are_not_left_waiting(e):
+    fresh(e)
+    glasses_eval(e, "(set-bar! #:enabled #t)")
+    a = e.xterm("a")
+    name, utf8 = e.d.intern_atom("_NET_WM_NAME"), e.d.intern_atom("UTF8_STRING")
+    msg = e.d.intern_atom("_NET_CURRENT_DESKTOP")
+    end, n = time.time() + 8, 0
+    while time.time() < end:
+        n += 1
+        a.change_property(name, utf8, 8, b"t%d" % n)        # redraws the bar
+        e.d.flush()
+        time.sleep((n % 40) * 0.00005)
+        ev = event.ClientMessage(window=e.root, client_type=msg, data=(32, [n % 2, 0, 0, 0, 0]))
+        e.root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        e.d.flush()
+        assert wait_for(lambda: e.prop(e.root, "_NET_CURRENT_DESKTOP") == [n % 2], 0.5), f"request {n} stuck"
+
+
+def test_restart_after_upgrade_keeps_tags(e):
+    fresh(e)
+    copy = os.path.join(e.tmp, "installed")
+    shutil.copytree(os.path.join(ROOT, "scm"), os.path.join(copy, "scm"))
+    binary = os.path.join(copy, "glasses")
+    shutil.copy(GLASSES, binary)
+    fresh(e, argv=binary, data=os.path.join(copy, "scm"))
+    a = e.xterm("a")
+    e.keys(SUPER, SHIFT, K["3"])
+    b = e.xterm("b")
+    os.remove(binary)                                       # what `make install` does
+    shutil.copy(GLASSES, binary)
+    ready = e.log("glasses").count("ready")
+    e.keys(SUPER, CTRL, K["r"])
+    assert wait_for(lambda: e.log("glasses").count("ready") > ready), "restarted"
+    settle(0.5)
+    alive(e)
+    eq((e.prop(a, "_NET_WM_DESKTOP"), e.prop(b, "_NET_WM_DESKTOP")), ([2], [0]), "tags kept")
+    del e.env["GLASSES_DATA_DIR"]
+
+
+def test_shifted_symbol_binding(e):
+    fresh(e)
+    glasses_eval(e, '(bind-key "Super+Shift+question" (lambda () (view (tag-mask 4)))) (%regrab-keys)')
+    e.keys(SUPER, SHIFT, 61)                                # Shift + slash
+    eq(e.prop(e.root, "_NET_CURRENT_DESKTOP"), [3], "binding ran")
+
+
+def test_slow_client_is_cut_off(e):
+    fresh(e)
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.path.join(e.tmp, "glasses-%s.sock" % DISPLAY[1:]))
+    s.send(b" ")
+    start = time.time()
+    s.settimeout(0.4)
+    while time.time() - start < 5:
+        try:
+            if not s.recv(1):
+                break
+        except socket.timeout:
+            s.send(b" ")                                    # never quiet for a second
+    s.close()
+    assert time.time() - start < 2, "request has an overall time limit"
+
+
+def test_eval_on_a_display_with_a_screen_number(e):
+    r = subprocess.run([GLASSES, "-e", "1"], env=dict(e.env, DISPLAY=DISPLAY + ".0"),
+                       capture_output=True, text=True, timeout=5)
+    eq((r.returncode, r.stdout.strip()), (0, "1"), r.stderr)
+
+
+def test_programs_get_default_signals(e):
+    fresh(e)
+    out = os.path.join(e.tmp, "sigign")
+    glasses_eval(e, f'(spawn "exec grep SigIgn /proc/self/status > {out}")')
+    assert wait_for(lambda: os.path.getsize(out) > 0), "spawned"
+    with open(out) as f:
+        ignored = int(f.read().split()[1], 16)
+    eq(ignored & (1 << 12 | 1 << 16), 0, "SIGPIPE and SIGCHLD not ignored")
+
+
+def test_fewer_tags_keeps_windows_reachable(e):
+    fresh(e)
+    e.xterm("a")
+    e.keys(SUPER, SHIFT, K["8"])
+    glasses_eval(e, "(set-tag-count! 5)")
+    eq(e.prop(e.win("a"), "_NET_WM_DESKTOP"), [4], "moved to the last tag")
+
+
+def test_reload_restores_defaults(e):
+    fresh(e)
+    glasses_eval(e, "(set-gaps! 40 40) (define-layout! 'x (lambda (n x y w h) '()))")
+    e.xterm("a")
+    with open(e.config, "w") as f:
+        f.write("(set-tag-count! 10)\n")
+    glasses_eval(e, "(reload-config)")
+    eq(e.geom("a")[0], GAP, "default gap")
+    eq(glasses_eval(e, "(map car %layouts)")[1], "(tile monocle bstack)", "custom layout gone")
+
+
+def test_focus_clears_the_urgency_hint(e):
+    fresh(e)
+    a, b = e.xterm("a"), e.xterm("b")
+    a.change_property(Xatom.WM_HINTS, Xatom.WM_HINTS, 32, [256] + [0] * 8)
+    e.d.sync()
+    settle()
+    e.focus_named("a")
+    eq(a.get_full_property(Xatom.WM_HINTS, Xatom.WM_HINTS).value[0] & 256, 0, "hint cleared")
+
+
+def test_monitor_changes_move_floating_windows_and_bar(e):
+    fresh(e)
+    glasses_eval(e, "(set-bar! #:enabled #t #:position 'bottom)")
+    xrandr(e, "--setmonitor", "L", f"640/0x{H}/0+0+0", "none")
+    xrandr(e, "--setmonitor", "R", f"640/0x{H}/0+640+0", "none")
+    settle(0.5)
+    e.keys(SUPER, K["period"])
+    v = window(e, "float", x=900, y=300, dialog=True)
+    assert v.get_geometry().x >= 640, "on the right monitor"
+    xrandr(e, "--delmonitor", "R")
+    settle(0.5)
+    assert v.get_geometry().x + 200 <= 640, "moved onto the remaining monitor"
+    xrandr(e, "--delmonitor", "L")
+    xrandr(e, "--setmonitor", "S", f"{W}/0x500/0+0+0", "none")
+    settle(0.5)
+    _, y, _, h, _ = e.geom("glasses-bar")
+    eq(y, 500 - h, "bar follows the bottom edge")
+    xrandr(e, "--delmonitor", "S")
+
+
+def test_shaped_window(e):
+    fresh(e)
+    v = window(e, "shaped", x=400, y=300, dialog=True)
+    v.shape_rectangles(shape.SO.Set, shape.SK.Bounding, 0, 0, 0, [(0, 0, 100, 100)])
+    e.d.sync()
+    settle(0.5)
+    g = v.get_geometry()
+    eq(e.pixel(g.x + 50, g.y + 50), "00ff00", "inside the shape")
+    eq(e.pixel(g.x + 150, g.y + 50), "202020", "outside the shape")
 
 
 TESTS = [v for k, v in list(globals().items()) if k.startswith("test_")]
